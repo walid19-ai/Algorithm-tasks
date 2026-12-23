@@ -1,0 +1,94 @@
+"""Image Segmentation with an MST (Felzenszwalb-Huttenlocher, Kruskal style).
+
+Requires: pip install pillow
+Usage:    python image_segmentation.py [image] [k]
+Bigger k gives bigger regions. Without an image, a test picture is created.
+"""
+import random
+import sys
+
+from PIL import Image, ImageDraw, ImageFilter
+
+
+class DisjointSet:
+    def __init__(self, n):
+        self.parent = list(range(n))
+        self.size = [1] * n
+        self.internal = [0.0] * n  # largest MST edge inside each region
+
+    def find(self, x):
+        while self.parent[x] != x:
+            self.parent[x] = self.parent[self.parent[x]]
+            x = self.parent[x]
+        return x
+
+    def union(self, a, b, weight):
+        if self.size[a] < self.size[b]:
+            a, b = b, a
+        self.parent[b] = a
+        self.size[a] += self.size[b]
+        self.internal[a] = max(self.internal[a], self.internal[b], weight)
+
+
+def build_edges(pixels, width, height):
+    """8-connected pixel graph, weight = color distance."""
+    edges = []
+    for y in range(height):
+        for x in range(width):
+            a = y * width + x
+            for dx, dy in ((1, 0), (0, 1), (1, 1), (1, -1)):
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < width and 0 <= ny < height:
+                    b = ny * width + nx
+                    w = sum((p - q) ** 2 for p, q in zip(pixels[a], pixels[b])) ** 0.5
+                    edges.append((w, a, b))
+    return edges
+
+
+def segment(image, k=300, min_size=50):
+    width, height = image.size
+    smooth = image.filter(ImageFilter.GaussianBlur(0.8))
+    pixels = [smooth.getpixel((x, y)) for y in range(height) for x in range(width)]
+    edges = sorted(build_edges(pixels, width, height))
+    ds = DisjointSet(width * height)
+
+    for w, a, b in edges:
+        a, b = ds.find(a), ds.find(b)
+        if a != b and w <= min(ds.internal[a] + k / ds.size[a],
+                               ds.internal[b] + k / ds.size[b]):
+            ds.union(a, b, w)
+
+    for w, a, b in edges:  # merge tiny regions
+        a, b = ds.find(a), ds.find(b)
+        if a != b and min(ds.size[a], ds.size[b]) < min_size:
+            ds.union(a, b, w)
+
+    return [ds.find(i) for i in range(width * height)]
+
+
+def sample_image():
+    image = Image.new("RGB", (200, 150), (135, 200, 235))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, 100, 200, 150), fill=(60, 140, 60))
+    draw.rectangle((50, 60, 120, 120), fill=(180, 60, 50))
+    draw.ellipse((145, 15, 180, 50), fill=(250, 220, 50))
+    return image
+
+
+def main():
+    image = Image.open(sys.argv[1]).convert("RGB") if len(sys.argv) > 1 else sample_image()
+    k = float(sys.argv[2]) if len(sys.argv) > 2 else 300
+    image.thumbnail((300, 300))  # keeps it fast
+    labels = segment(image, k)
+
+    random.seed(1)
+    colors = {r: tuple(random.randrange(256) for _ in range(3)) for r in set(labels)}
+    output = Image.new("RGB", image.size)
+    output.putdata([colors[r] for r in labels])
+    image.save("original.png")
+    output.save("segmented.png")
+    print(f"Found {len(colors)} regions. Saved original.png and segmented.png")
+
+
+if __name__ == "__main__":
+    main()
