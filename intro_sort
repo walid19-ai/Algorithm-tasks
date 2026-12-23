@@ -1,0 +1,316 @@
+"""
+Advanced Mini Project: Introsort
+Course: Heap Sort (Algorithms: Analysis and Design)
+
+Goal: a sort that keeps quicksort's speed but never degrades to O(n^2).
+
+How it works (the 4 milestones)
+  1. Quicksort with a recursion-depth counter
+  2. If depth exceeds 2*floor(log2 n), switch to heap sort on that part
+     (the safety net: heap sort is always O(n log n))
+  3. Parts smaller than 16 are left for insertion sort (one final pass)
+  4. Tested on random, sorted, reversed, all-equal inputs, and compared with
+     plain quicksort on a "killer" input
+
+Both sorts use the SAME simple pivot rule (last element, Lomuto partition),
+so sorted / reversed / all-equal inputs are killer inputs for plain quicksort.
+Quicksort is written with an explicit stack, so no Python recursion limit.
+
+Usage
+    pip install matplotlib
+    python introsort.py                 # run the benchmark and write results/
+    python introsort.py --test          # unit tests
+    python introsort.py --sizes 500 1000 2000 4000 --trials 3
+
+Outputs (in ./results): results.csv, killer_input.png, report.md
+"""
+import argparse
+import csv
+import math
+import os
+import random
+import statistics
+import time
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+THRESHOLD = 16  # parts smaller than this are finished by insertion sort
+
+
+# ---------------------------------------------------------------------------
+# Building blocks
+# ---------------------------------------------------------------------------
+def partition(a, lo, hi):
+    """Lomuto partition around a[hi]. Returns the pivot's final index."""
+    pivot = a[hi]
+    i = lo - 1
+    for j in range(lo, hi):
+        if a[j] <= pivot:
+            i += 1
+            a[i], a[j] = a[j], a[i]
+    a[i + 1], a[hi] = a[hi], a[i + 1]
+    return i + 1
+
+
+def _sift_down(a, lo, root, size):
+    """Max-heap sift-down on the slice a[lo : lo + size]."""
+    while True:
+        child = 2 * root + 1
+        if child >= size:
+            return
+        if child + 1 < size and a[lo + child] < a[lo + child + 1]:
+            child += 1
+        if a[lo + root] >= a[lo + child]:
+            return
+        a[lo + root], a[lo + child] = a[lo + child], a[lo + root]
+        root = child
+
+
+def heap_sort_range(a, lo, hi):
+    """Heap sort a[lo..hi] in place. Always O(n log n)."""
+    size = hi - lo + 1
+    for start in range(size // 2 - 1, -1, -1):
+        _sift_down(a, lo, start, size)
+    for end in range(size - 1, 0, -1):
+        a[lo], a[lo + end] = a[lo + end], a[lo]
+        _sift_down(a, lo, 0, end)
+
+
+def insertion_sort(a):
+    for i in range(1, len(a)):
+        key = a[i]
+        j = i - 1
+        while j >= 0 and a[j] > key:
+            a[j + 1] = a[j]
+            j -= 1
+        a[j + 1] = key
+
+
+# ---------------------------------------------------------------------------
+# The two competitors
+# ---------------------------------------------------------------------------
+def quicksort(arr):
+    """Plain quicksort (last-element pivot). O(n^2) on killer inputs."""
+    a = list(arr)
+    stack = [(0, len(a) - 1)]
+    while stack:
+        lo, hi = stack.pop()
+        if lo >= hi:
+            continue
+        p = partition(a, lo, hi)
+        stack.append((lo, p - 1))
+        stack.append((p + 1, hi))
+    return a
+
+
+def introsort(arr, stats=None):
+    """Introsort: quicksort + depth limit + heap sort fallback + insertion sort.
+
+    `stats` (optional dict) receives: depth_limit, heapsort_calls.
+    """
+    a = list(arr)
+    n = len(a)
+    depth_limit = 2 * int(math.log2(n)) if n > 1 else 0
+    if stats is not None:
+        stats["depth_limit"] = depth_limit
+        stats["heapsort_calls"] = 0
+    stack = [(0, n - 1, depth_limit)]
+    while stack:
+        lo, hi, depth = stack.pop()
+        if hi - lo + 1 < THRESHOLD:
+            continue                      # leave for the final insertion pass
+        if depth == 0:                    # too deep: bad pivots -> heap sort
+            heap_sort_range(a, lo, hi)
+            if stats is not None:
+                stats["heapsort_calls"] += 1
+            continue
+        p = partition(a, lo, hi)
+        stack.append((lo, p - 1, depth - 1))
+        stack.append((p + 1, hi, depth - 1))
+    insertion_sort(a)                     # array is almost sorted: ~O(16 n)
+    return a
+
+
+# ---------------------------------------------------------------------------
+# Test inputs
+# ---------------------------------------------------------------------------
+def make_input(kind, n):
+    if kind == "random":
+        return random.sample(range(n * 10), n)
+    if kind == "sorted":
+        return list(range(n))
+    if kind == "reversed":
+        return list(range(n, 0, -1))
+    if kind == "all-equal":
+        return [7] * n
+    raise ValueError(kind)
+
+
+KINDS = ("random", "sorted", "reversed", "all-equal")
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+def run_tests():
+    for _ in range(300):
+        data = [random.randint(-20, 20) for _ in range(random.randint(0, 100))]
+        assert introsort(data) == sorted(data)
+        assert quicksort(data) == sorted(data)
+        h = list(data)
+        if h:
+            heap_sort_range(h, 0, len(h) - 1)
+            assert h == sorted(data)
+    for kind in KINDS:
+        for n in (0, 1, 2, 15, 16, 17, 500):
+            data = make_input(kind, n)
+            assert introsort(data) == sorted(data), (kind, n)
+    # Safety net must trigger on a killer input; on random input it is rare.
+    s = {}
+    introsort(make_input("sorted", 2000), s)
+    assert s["heapsort_calls"] > 0
+    s = {}
+    introsort(make_input("random", 2000), s)
+    assert s["heapsort_calls"] <= 3
+    # Example from the lecture: n = 1,000,000 -> depth limit 2*19 = 38
+    assert 2 * int(math.log2(1_000_000)) == 38
+    print("All tests passed.")
+
+
+# ---------------------------------------------------------------------------
+# Benchmark
+# ---------------------------------------------------------------------------
+def timed(fn, data):
+    start = time.perf_counter()
+    fn(data)
+    return time.perf_counter() - start
+
+
+def benchmark(sizes, trials, seed):
+    random.seed(seed)
+    rows = []
+    for n in sizes:
+        for kind in KINDS:
+            data = make_input(kind, n)
+            t_q = statistics.median(timed(quicksort, data) for _ in range(trials))
+            t_i = statistics.median(timed(introsort, data) for _ in range(trials))
+            t_s = statistics.median(timed(sorted, data) for _ in range(trials))
+            stats = {}
+            introsort(data, stats)
+            rows.append({
+                "n": n, "input": kind,
+                "quicksort_s": t_q, "introsort_s": t_i, "builtin_sorted_s": t_s,
+                "heapsort_fallbacks": stats["heapsort_calls"],
+            })
+        print(f"n={n} done")
+    return rows
+
+
+def save_csv(rows, path):
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=rows[0].keys())
+        w.writeheader()
+        w.writerows(rows)
+
+
+def plot(rows, sizes, path):
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.8))
+    for kind, ls in (("sorted", "-"), ("all-equal", "--")):
+        pts = [r for r in rows if r["input"] == kind]
+        axes[0].plot([r["n"] for r in pts], [r["quicksort_s"] for r in pts],
+                     ls, color="red", marker="o", label=f"plain quicksort ({kind})")
+        axes[0].plot([r["n"] for r in pts], [r["introsort_s"] for r in pts],
+                     ls, color="green", marker="o", label=f"introsort ({kind})")
+    axes[0].set_title("Killer inputs: quicksort O(n^2) vs introsort O(n log n)")
+    axes[0].set_xlabel("n"); axes[0].set_ylabel("time (s)")
+    axes[0].legend(fontsize=8); axes[0].grid(alpha=0.3)
+
+    n = sizes[-1]
+    pts = [r for r in rows if r["n"] == n]
+    x = range(len(pts)); w = 0.38
+    axes[1].bar([i - w / 2 for i in x], [r["quicksort_s"] for r in pts], w,
+                color="red", label="plain quicksort")
+    axes[1].bar([i + w / 2 for i in x], [r["introsort_s"] for r in pts], w,
+                color="green", label="introsort")
+    axes[1].set_xticks(list(x)); axes[1].set_xticklabels([r["input"] for r in pts])
+    axes[1].set_yscale("log"); axes[1].set_ylabel("time (s, log scale)")
+    axes[1].set_title(f"All input types, n = {n}")
+    axes[1].legend(); axes[1].grid(alpha=0.3, axis="y")
+    fig.tight_layout(); fig.savefig(path, dpi=150); plt.close(fig)
+
+
+def write_report(rows, sizes, path):
+    n = sizes[-1]
+    table = "\n".join(
+        f"| {r['input']} | {r['quicksort_s']:.4f} | {r['introsort_s']:.4f} | "
+        f"{r['quicksort_s'] / r['introsort_s']:.1f}x | {r['heapsort_fallbacks']} |"
+        for r in rows if r["n"] == n
+    )
+    text = f"""# Introsort
+
+## Problem
+Quicksort is the fastest comparison sort on average, but a bad pivot sequence
+makes it O(n^2) (and its recursion depth O(n)). Heap sort is always O(n log n)
+but slower in practice. Introsort combines them: quicksort's speed with heap
+sort's worst-case guarantee.
+
+## Method
+* Quicksort (last-element pivot, Lomuto partition) with a depth counter.
+* When depth exceeds 2*floor(log2 n), the current part is sorted with heap sort.
+  For n = 1,000,000 the limit is 2*19 = 38.
+* Parts smaller than {THRESHOLD} are left alone; a single insertion-sort pass at
+  the end finishes the almost-sorted array.
+* Tested on random, sorted, reversed and all-equal inputs against plain
+  quicksort that uses the same pivot rule (so sorted/reversed/all-equal are
+  killer inputs for it).
+
+## Complexity
+* Quicksort phase: at most 2 log n levels, each O(n) -> O(n log n).
+* Heap sort fallback: O(m log m) on each part of size m, total O(n log n).
+* Final insertion pass: every element is within {THRESHOLD} positions of its
+  place -> O(16 n).
+* **Worst case: O(n log n)**. Plain quicksort worst case: O(n^2).
+
+## Results (n = {n}, median time in seconds)
+| Input | Plain quicksort | Introsort | Speed-up | Heap-sort fallbacks |
+|---|---|---|---|---|
+{table}
+
+Plot: `killer_input.png`.
+
+## Findings
+* On random input both are about equally fast; the heap-sort fallback is rarely or never used.
+* On killer inputs plain quicksort grows quadratically while introsort stays
+  O(n log n): the depth limit trips, heap sort takes over, and the gap grows
+  with n.
+* Python's built-in `sorted()` (Timsort in C) is still faster than both, since
+  these are pure-Python implementations.
+
+## Reflection
+What surprised me is how cheap the safety net is: the depth counter costs
+almost nothing, yet it removes the worst case completely. Next I would add a
+median-of-3 pivot (so killer inputs become rarer) and test Musser's
+median-of-3 killer sequence.
+"""
+    with open(path, "w") as f:
+        f.write(text)
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description="Introsort vs plain quicksort")
+    p.add_argument("--sizes", type=int, nargs="+", default=[500, 1000, 2000, 4000])
+    p.add_argument("--trials", type=int, default=3)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--test", action="store_true")
+    args = p.parse_args()
+    if args.test:
+        run_tests()
+        raise SystemExit
+    os.makedirs("results", exist_ok=True)
+    rows = benchmark(args.sizes, args.trials, args.seed)
+    save_csv(rows, "results/results.csv")
+    plot(rows, args.sizes, "results/killer_input.png")
+    write_report(rows, args.sizes, "results/report.md")
+    print("Saved results/ (csv, plot, report.md)")
