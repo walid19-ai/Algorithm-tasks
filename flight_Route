@@ -1,0 +1,117 @@
+"""Flight Route Finder: BFS (fewest stops) + Dijkstra (cheapest).
+
+Optional: put OpenFlights airports.dat and routes.dat next to this file.
+OpenFlights has no prices, so they are estimated as 30 + 0.1 * distance_km.
+Without the files, a small sample network with made-up prices is used.
+"""
+import csv
+import heapq
+from collections import deque
+from math import asin, cos, radians, sin, sqrt
+from pathlib import Path
+
+SAMPLE = [
+    ("CAI", "DXB", 250), ("CAI", "IST", 180), ("CAI", "JED", 150),
+    ("JED", "DXB", 90), ("IST", "LHR", 160), ("DXB", "LHR", 300),
+    ("CAI", "LHR", 450), ("IST", "JFK", 400), ("LHR", "JFK", 350),
+    ("DXB", "BKK", 220), ("DXB", "JFK", 700),
+]
+
+
+def distance_km(a, b):
+    lat1, lon1, lat2, lon2 = map(radians, (*a, *b))
+    h = sin((lat2 - lat1) / 2) ** 2 + cos(lat1) * cos(lat2) * sin((lon2 - lon1) / 2) ** 2
+    return 2 * 6371 * asin(sqrt(h))
+
+
+def add_route(graph, u, v, price):
+    graph.setdefault(u, {})
+    graph.setdefault(v, {})
+    graph[u][v] = min(price, graph[u].get(v, price))
+
+
+def load_graph():
+    folder = Path(__file__).parent
+    airports, routes = folder / "airports.dat", folder / "routes.dat"
+    graph = {}
+    if airports.exists() and routes.exists():
+        with airports.open(encoding="utf-8") as f:
+            pos = {r[4]: (float(r[6]), float(r[7])) for r in csv.reader(f) if len(r[4]) == 3}
+        with routes.open(encoding="utf-8") as f:
+            for r in csv.reader(f):
+                u, v = r[2], r[4]
+                if u in pos and v in pos:
+                    add_route(graph, u, v, round(30 + 0.1 * distance_km(pos[u], pos[v]), 2))
+        print("Loaded OpenFlights data (prices are estimates).")
+    else:
+        for u, v, price in SAMPLE:  # sample routes work in both directions
+            add_route(graph, u, v, price)
+            add_route(graph, v, u, price)
+        print("Using sample data.")
+    return graph
+
+
+def build_path(parent, end):
+    path = []
+    while end is not None:
+        path.append(end)
+        end = parent[end]
+    return path[::-1]
+
+
+def fewest_stops(graph, start, end):
+    parent, queue = {start: None}, deque([start])
+    while queue:
+        u = queue.popleft()
+        if u == end:
+            return build_path(parent, end)
+        for v in graph[u]:
+            if v not in parent:
+                parent[v] = u
+                queue.append(v)
+    return None
+
+
+def cheapest(graph, start, end):
+    cost, parent, heap = {start: 0}, {start: None}, [(0, start)]
+    while heap:
+        c, u = heapq.heappop(heap)
+        if c > cost[u]:
+            continue
+        if u == end:
+            return build_path(parent, end), c
+        for v, price in graph[u].items():
+            if c + price < cost.get(v, float("inf")):
+                cost[v], parent[v] = c + price, u
+                heapq.heappush(heap, (c + price, v))
+    return None, None
+
+
+def show(graph, title, path):
+    total = sum(graph[u][v] for u, v in zip(path, path[1:]))
+    stops = max(len(path) - 2, 0)
+    print(f"{title}: {' -> '.join(path)} | stops: {stops} | price: ${total:.2f}")
+
+
+def main():
+    graph = load_graph()
+    if len(graph) < 50:
+        print("Airports:", ", ".join(sorted(graph)))
+    while True:
+        start = input("\nFrom (IATA code, Enter to quit): ").strip().upper()
+        if not start:
+            break
+        end = input("To: ").strip().upper()
+        if start not in graph or end not in graph:
+            print("Unknown airport code.")
+            continue
+        path = fewest_stops(graph, start, end)
+        if path is None:
+            print("No route found.")
+            continue
+        show(graph, "Fewest stops", path)
+        show(graph, "Cheapest    ", cheapest(graph, start, end)[0])
+
+
+if __name__ == "__main__":
+    main()
